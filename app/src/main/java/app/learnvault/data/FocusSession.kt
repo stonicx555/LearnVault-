@@ -331,11 +331,7 @@ object FocusSession {
 
     fun recover(ctx: Context) {
         val run = FocusStore.readRun(ctx) ?: return
-        val now = System.currentTimeMillis()
-        if (!run.optBoolean("done") && !run.isNull("pa") && run.optString("m") != "sw") {
-            val left = run.optLong("pa", 0L)
-            if (left > 0) run.put("end", now + left).put("pa", JSONObject.NULL)
-        }
-        FocusStore.writeRun(ctx, run)
+        // Catch up elapsed phases without resuming a session the learner paused.
+        tickRun(ctx, run, cfg(ctx))
     }
 }

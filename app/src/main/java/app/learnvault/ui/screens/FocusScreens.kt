@@ -1,6 +1,7 @@
 package app.learnvault.ui.screens
 
 import android.content.Intent
+import android.content.ComponentName
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
@@ -89,6 +90,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import app.learnvault.AppLimits
 import app.learnvault.FocusSched
 import app.learnvault.StudyAllow
@@ -183,12 +186,16 @@ private fun FocusRunningScreen(
     val strict = run.optBoolean("strict", false)
     val progress = run.optDouble("progress", 0.0).toFloat().coerceIn(0f, 1f)
     val left = run.optLong("left_ms", 0L)
-    val ring = 260.dp
-    Box(
+    BoxWithConstraints(
         Modifier.fillMaxSize().background(c.base).statusBarsPadding().navigationBarsPadding().padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        val ring = (maxHeight * 0.4f).coerceIn(180.dp, 260.dp)
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
             BasicText(
                 run.optString("label", if (done) "Session complete" else "Focus"),
                 style = LvType.small.copy(fontSize = 12.5.sp, color = c.grey, textAlign = TextAlign.Center)
@@ -891,28 +898,94 @@ fun AlarmsScreen(onBack: () -> Unit, onPage: (String) -> Unit) {
 fun AlarmPermScreen(onBack: () -> Unit) {
     val c = LvTheme.colors
     val ctx = LocalContext.current
+    var permissionVersion by remember { mutableStateOf(0) }
+    val accessibilityOn = remember(permissionVersion) { app.learnvault.StudyLock.isAccessibilityOn(ctx) }
+    val overlayOn = remember(permissionVersion) { Settings.canDrawOverlays(ctx) }
+    val micOn = remember(permissionVersion) {
+        androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+    val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        permissionVersion++
+    }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        permissionVersion++
+        if (!allowed) toast(ctx, "Allow microphone access in LearnVault app settings")
+    }
+    fun openSettings(primary: Intent, fallback: Intent, fallbackMessage: String) {
+        try {
+            settings.launch(primary)
+        } catch (_: Exception) {
+            try { settings.launch(fallback) }
+            catch (_: Exception) { toast(ctx, fallbackMessage) }
+        }
+    }
     LvScreen {
-        LvTopBar(title = "Alarm permissions", onBack = onBack)
-        BasicText("Android may delay alarms to save battery. These two switches keep LearnVault alarms on time.",
+        LvTopBar(title = "Permissions", onBack = onBack)
+        BasicText("Manage the Android permissions LearnVault needs for alarms, focus rules, and voice features.",
             style = LvType.body.copy(color = c.grey))
         LvSectionTitle("Exact alarms")
         BasicText(if (Alarms.canExact(ctx)) "Allowed on this phone." else "Not allowed yet.",
             style = LvType.body.copy(color = c.ink))
         Spacer(Modifier.height(10.dp))
         LvPill("Open alarm settings", {
-            try {
-                ctx.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + ctx.packageName))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            } catch (e: Exception) { toast(ctx, "Open Settings > Apps > LearnVault > Alarms") }
+            openSettings(
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + ctx.packageName)),
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)),
+                "Open Settings > Apps > LearnVault > Alarms"
+            )
         }, modifier = Modifier.fillMaxWidth())
         LvSectionTitle("Notifications")
         BasicText("Allow LearnVault notifications so reminders can appear.", style = LvType.body.copy(color = c.ink))
         Spacer(Modifier.height(10.dp))
         LvPill("Open notification settings", {
-            try {
-                ctx.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            } catch (e: Exception) { toast(ctx, "Open Settings > Apps > LearnVault > Notifications") }
+            openSettings(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName),
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)),
+                "Open Settings > Apps > LearnVault > Notifications"
+            )
+        }, secondary = true, modifier = Modifier.fillMaxWidth())
+        LvSectionTitle("Accessibility")
+        BasicText(
+            if (accessibilityOn) "LearnVault accessibility is on." else "Turn on LearnVault here to enable the focus and app-lock rules you choose.",
+            style = LvType.body.copy(color = c.ink)
+        )
+        Spacer(Modifier.height(10.dp))
+        LvPill("Open LearnVault accessibility toggle", {
+            val detail = Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
+                .putExtra(
+                    "android.provider.extra.ACCESSIBILITY_SERVICE_COMPONENT_NAME",
+                    ComponentName(ctx, app.learnvault.ReelWatcher::class.java).flattenToString()
+                )
+            openSettings(detail, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "Open Settings > Accessibility > LearnVault")
+        }, secondary = true, modifier = Modifier.fillMaxWidth())
+        LvSectionTitle("Display over other apps")
+        BasicText(
+            if (overlayOn) "Allowed on this phone." else "Allow this only if you want to use LearnVault’s floating assistant.",
+            style = LvType.body.copy(color = c.ink)
+        )
+        Spacer(Modifier.height(10.dp))
+        LvPill("Open LearnVault overlay toggle", {
+            openSettings(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + ctx.packageName)),
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)),
+                "Open Settings > Apps > LearnVault > Display over other apps"
+            )
+        }, secondary = true, modifier = Modifier.fillMaxWidth())
+        LvSectionTitle("Microphone")
+        BasicText(
+            if (micOn) "Microphone access is allowed." else "Allow microphone access to use voice typing and live voice chat.",
+            style = LvType.body.copy(color = c.ink)
+        )
+        Spacer(Modifier.height(10.dp))
+        LvPill(if (micOn) "Open microphone app settings" else "Allow microphone", {
+            if (micOn) {
+                openSettings(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)),
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)),
+                    "Open Settings > Apps > LearnVault > Permissions > Microphone"
+                )
+            } else micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
         }, secondary = true, modifier = Modifier.fillMaxWidth())
     }
 }
